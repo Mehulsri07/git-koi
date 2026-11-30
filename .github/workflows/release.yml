@@ -144,7 +144,10 @@ jobs:
             gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
               --title "$GITHUB_REF_NAME" --notes-file release-notes.md
           fi
-          if [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true ]; then
+          # Assigned on its own line so a failed lookup stops the job, instead of
+          # reading as "not a draft" and leaving the release unpublished.
+          is_draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)
+          if [ "$is_draft" = true ]; then
             gh release upload "$GITHUB_REF_NAME" release-assets/* --clobber
             gh release edit "$GITHUB_REF_NAME" --draft=false
           fi

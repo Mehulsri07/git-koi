@@ -107,6 +107,9 @@ Or download the archive for your platform from the
 for Linux and macOS or a `.zip` for Windows. Each archive has a `.sha256` file
 beside it; check the download with `shasum -a 256 -c` on macOS, `sha256sum -c`
 on Linux, or `certutil -hashfile` on Windows, then put `git-koi` on your `PATH`.
+From 1.1.0, each archive also has a `.sigstore.json` attestation, and
+`gh attestation verify ARCHIVE --bundle ARCHIVE.sigstore.json --repo yalongwastaken/git-koi`
+proves this repository's release workflow built it, which the checksum cannot.
 macOS may refuse to open a binary it downloaded;
 `xattr -d com.apple.quarantine git-koi` clears that flag.
 
