@@ -1,10 +1,12 @@
 name: Release
 
-# A version tag builds the binaries, publishes the GitHub Release, proves the
-# Action downloads what was just released, and only then moves the major tag the
-# Action is referenced by and publishes the crate, since those two cannot be
-# undone. Every step that creates something skips it when it already exists, so
-# a rerun is safe.
+# A version tag builds and attests the binaries, publishes the GitHub Release
+# from a draft so it can be immutable, proves the Action downloads and verifies
+# what was just released, and only then publishes the crate from the protected
+# release environment, since that cannot be undone. The major tag the Action is
+# referenced by is moved by hand afterwards, because the tag ruleset lets only an
+# admin move it. Every step that creates something skips it when it already
+# exists, so a rerun is safe.
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
@@ -47,6 +49,11 @@ jobs:
           - { target: aarch64-apple-darwin, runner: macos-latest }
           - { target: x86_64-pc-windows-msvc, runner: windows-latest }
     runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      # Signs and stores the archive's build provenance, which the Action checks.
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,6 +66,7 @@ jobs:
         run:
           cargo +stable build --release --locked --target ${{ matrix.target }}
       - name: Package with a checksum
+        id: package
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
@@ -81,6 +89,20 @@ jobs:
           else
             shasum -a 256 "$archive" > "$archive.sha256"
           fi
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+      - name: Attest the archive's build provenance
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ steps.package.outputs.archive }}
+      # The signed bundle ships beside the archive, so the Action verifies it
+      # without calling the attestation API and needs no extra token permission.
+      - name: Keep the attestation bundle beside the archive
+        shell: bash
+        env:
+          ARCHIVE: ${{ steps.package.outputs.archive }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: cp "$BUNDLE" "$ARCHIVE.sigstore.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.target }}
@@ -88,6 +110,7 @@ jobs:
             git-koi-*.tar.gz
             git-koi-*.zip
             git-koi-*.sha256
+            git-koi-*.sigstore.json
           if-no-files-found: error
 
   release:
@@ -105,6 +128,9 @@ jobs:
         with:
           path: release-assets
           merge-multiple: true
+      # An immutable release takes no assets once published, so the release is
+      # drafted, given its assets, and only then published. A rerun finds the draft
+      # and finishes it, or finds the release published and leaves it alone.
       - name: Publish the GitHub Release with the changelog section as its notes
         env:
           GH_TOKEN: ${{ github.token }}
@@ -115,10 +141,16 @@ jobs:
             printing
           ' CHANGELOG.md > release-notes.md
           if ! gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
-            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" \
-              --notes-file release-notes.md
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+              --title "$GITHUB_REF_NAME" --notes-file release-notes.md
           fi
-          gh release upload "$GITHUB_REF_NAME" release-assets/* --clobber
+          # Assigned on its own line so a failed lookup stops the job, instead of
+          # reading as "not a draft" and leaving the release unpublished.
+          is_draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)
+          if [ "$is_draft" = true ]; then
+            gh release upload "$GITHUB_REF_NAME" release-assets/* --clobber
+            gh release edit "$GITHUB_REF_NAME" --draft=false
+          fi
 
   smoke:
     needs: release
@@ -143,8 +175,11 @@ jobs:
   publish:
     needs: [verify, smoke]
     runs-on: ubuntu-latest
+    # crates.io trusts only runs in this environment, which admits version tags
+    # alone and waits for a maintainer's approval.
+    environment: release
     permissions:
-      contents: write
+      contents: read
       id-token: write
     env:
       VERSION: ${{ needs.verify.outputs.version }}
@@ -152,16 +187,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Move the major tag to this release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          major_tag="v${VERSION%%.*}"
-          if ! gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$major_tag" \
-              -f sha="$GITHUB_SHA" -F force=true > /dev/null; then
-            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
-              -f ref="refs/tags/$major_tag" -f sha="$GITHUB_SHA" > /dev/null
-          fi
       - name: Check whether crates.io already has this version
         id: crates_io
         run: |
@@ -183,3 +208,23 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.crates_io_auth.outputs.token }}
         run: cargo +stable publish --locked
+      # The workflow's token cannot bypass a ruleset on a repository a user owns,
+      # so an admin moves the major tag; until then the Action stays on the last.
+      - name: Say how to move the major tag to this release
+        run: |
+          major_tag="v${VERSION%%.*}"
+          {
+            echo "### Move \`$major_tag\` to \`$GITHUB_REF_NAME\`"
+            echo
+            echo "As a repository admin, run:"
+            echo
+            echo '```sh'
+            echo "gh api --method PATCH repos/$GITHUB_REPOSITORY/git/refs/tags/$major_tag -f sha=$GITHUB_SHA -F force=true"
+            echo '```'
+            echo
+            echo "If \`$major_tag\` does not exist yet, create it instead:"
+            echo
+            echo '```sh'
+            echo "gh api --method POST repos/$GITHUB_REPOSITORY/git/refs -f ref=refs/tags/$major_tag -f sha=$GITHUB_SHA"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
