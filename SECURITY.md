@@ -33,4 +33,4 @@ From 1.1.0, releases are immutable and the Action runs a binary only after
 GitHub's attestation shows this repository's release workflow built it from the
 version's tag. Only the repository's admin can create or move `v*` tags, and the
 crate is published to crates.io only from the `release` environment, which
-admits version tags alone and needs the admin's approval.
+admits version tags alone and needs a maintainer's approval.

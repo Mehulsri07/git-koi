@@ -107,11 +107,20 @@ Or download the archive for your platform from the
 for Linux and macOS or a `.zip` for Windows. Each archive has a `.sha256` file
 beside it; check the download with `shasum -a 256 -c` on macOS, `sha256sum -c`
 on Linux, or `certutil -hashfile` on Windows, then put `git-koi` on your `PATH`.
-From 1.1.0, each archive also has a `.sigstore.json` attestation, and
-`gh attestation verify ARCHIVE --bundle ARCHIVE.sigstore.json --repo yalongwastaken/git-koi`
-proves this repository's release workflow built it, which the checksum cannot.
 macOS may refuse to open a binary it downloaded;
 `xattr -d com.apple.quarantine git-koi` clears that flag.
+
+From 1.1.0, each archive also has a `.sigstore.json` attestation, which proves
+this repository's release workflow built the archive from the version's tag; the
+checksum cannot. Check it with the archive's name and version in place of
+`ARCHIVE` and `VERSION`:
+
+```sh
+gh attestation verify ARCHIVE --bundle ARCHIVE.sigstore.json \
+  --repo yalongwastaken/git-koi \
+  --signer-workflow yalongwastaken/git-koi/.github/workflows/release.yml \
+  --source-ref refs/tags/vVERSION --deny-self-hosted-runners
+```
 
 Collection goes through the [GitHub CLI](https://cli.github.com), so install it
 and sign in once with `gh auth login`. Then:
